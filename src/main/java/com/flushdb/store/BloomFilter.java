@@ -1,5 +1,6 @@
 package com.flushdb.store;
 
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -57,8 +58,9 @@ class BloomFilter {
 
     void writeToFile(Path filePath) throws IOException {
         byte[] bitBytes = bits.toByteArray();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 
-        try (DataOutputStream dos = new DataOutputStream(Files.newOutputStream(filePath))) {
+        try (DataOutputStream dos = new DataOutputStream(bytes)) {
             dos.writeInt(MAGIC);
             dos.writeInt(VERSION);
             dos.writeInt(m);
@@ -66,6 +68,8 @@ class BloomFilter {
             dos.writeInt(bitBytes.length);
             dos.write(bitBytes);
         }
+
+        Utils.writeFileSafely(filePath, bytes.toByteArray());
     }
 
     static BloomFilter readFromFile(Path filePath) throws IOException {

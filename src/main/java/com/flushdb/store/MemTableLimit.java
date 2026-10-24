@@ -1,78 +1,49 @@
 package com.flushdb.store;
 
 import java.io.IOException;
-import java.nio.file.*;
 import java.util.TreeMap;
-import java.util.stream.Stream;
 
 public class MemTableLimit {
 
+    // flush once the keys and values in the memtable add up to this many bytes.
+    // counting bytes, not entries, keeps memory use steady whatever the value sizes are
+    static int MAX_BYTES = 64 * 1024;
+
     public static void limitReached(TreeMap<String, String> memTable) throws IOException {
 
-        if (memTable.size() <= 10) {
+        if (LogManager.memTableBytes < MAX_BYTES) {
             return;
         }
 
-        Path dbFolder = Path.of("./data/db");
+        flush(memTable);
+    }
 
-        if (Files.notExists(dbFolder)) {
-            Files.createDirectories(dbFolder);
+    static void flush(TreeMap<String, String> memTable) throws IOException {
+
+        if (memTable.isEmpty()) {
+            return;
         }
 
-        int maxFileIndex = 0;
+        int newIndex = SSTable.nextFileNumber();
+        SSTable.Writer writer = new SSTable.Writer(newIndex, memTable.size());
 
-        try (Stream<Path> files = Files.list(dbFolder)) {
-            for (Path file : files.toList()) {
-
-                String fileName = file.getFileName().toString();
-
-                if (fileName.startsWith("sstable_") && fileName.endsWith(".dat")) {
-
-                    String indexPart = fileName
-                            .replace("sstable_", "")
-                            .replace(".dat", "");
-
-                    int currentIndex = Integer.parseInt(indexPart);
-                    maxFileIndex = Math.max(maxFileIndex, currentIndex);
-                }
-            }
-        }
-
-        int newIndex = maxFileIndex + 1;
-        Path newFile = dbFolder.resolve("sstable_" + newIndex + ".dat");
-
-        Files.createFile(newFile);
-
-        StringBuilder sb = new StringBuilder();
-
+        // the memtable is a TreeMap, so this loop hands over the keys in sorted order
         for (var entry : memTable.entrySet()) {
-            sb.append(entry.getKey())
-                    .append(":")
-                    .append(entry.getValue())
-                    .append("\n");
+            writer.add(entry.getKey(), entry.getValue());
         }
 
-        Files.writeString(
-                newFile,
-                sb.toString(),
-                StandardOpenOption.WRITE
-        );
+        writer.finish();
 
-        BloomFilter bloomFilter = new BloomFilter(
-                memTable.size(),
-                0.01d
-        );
+        System.out.println("Flushed MemTable to: " + SSTable.datFile(newIndex));
 
-        for (var entry : memTable.entrySet()) {
-            bloomFilter.add(entry.getKey());
-        }
-
-        Path bloomFile = dbFolder.resolve("sstable_" + newIndex + ".bloom");
-        bloomFilter.writeToFile(bloomFile);
-
-        System.out.println("Flushed MemTable to: " + newFile);
-
+        // the data is safe in the SSTable, so now the log can go.
+        // if we crash before this line, the next start replays the log
+        // and the same data gets flushed a second time, which is harmless
         memTable.clear();
+        LogManager.memTableBytes = 0;
         LogManager.clean();
+
+        // a flush is the only thing that adds an SSTable, so this is the place to check
+        Compaction.compactIfNeeded();
     }
 }
